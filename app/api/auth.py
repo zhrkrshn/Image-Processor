@@ -1,12 +1,14 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
-from app.api.deps import CurrentUser
+from app.api.deps import CurrentUser, client_ip
+from app.core import ratelimit
+from app.core.config import get_settings
 from app.core.security import create_access_token, hash_password, verify_password
 from app.db.models import User
 from app.db.session import SessionDep
@@ -16,7 +18,9 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
-async def register(body: UserCreate, session: SessionDep) -> User:
+async def register(body: UserCreate, session: SessionDep, request: Request) -> User:
+    limit = get_settings().rate_limit_auth_per_minute
+    await ratelimit.hit("register", client_ip(request), limit)
     # Argon2 is deliberately slow; keep it off the event loop.
     password_hash = await run_in_threadpool(hash_password, body.password)
     user = User(email=body.email, password_hash=password_hash)
@@ -32,9 +36,14 @@ async def register(body: UserCreate, session: SessionDep) -> User:
 
 @router.post("/login", response_model=Token)
 async def login(
-    form: Annotated[OAuth2PasswordRequestForm, Depends()], session: SessionDep
+    form: Annotated[OAuth2PasswordRequestForm, Depends()], session: SessionDep, request: Request
 ) -> Token:
     """OAuth2 password flow: send `username` (the email) and `password` as form fields."""
+    # Limit both per IP and per account, so one IP can't spray many accounts and many
+    # IPs can't hammer one account.
+    limit = get_settings().rate_limit_auth_per_minute
+    await ratelimit.hit("login-ip", client_ip(request), limit)
+    await ratelimit.hit("login-account", form.username.lower(), limit)
     user = await session.scalar(select(User).where(User.email == form.username.lower()))
     stored_hash = user.password_hash if user else None
     if not await run_in_threadpool(verify_password, form.password, stored_hash):

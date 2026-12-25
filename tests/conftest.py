@@ -6,6 +6,7 @@ os.environ.setdefault(
     "DATABASE_URL", "postgresql+asyncpg://imgproc:imgproc@localhost:5432/imgproc_test"
 )
 os.environ.setdefault("APP_ENV", "test")
+os.environ.setdefault("REDIS_URL", "redis://localhost:6379/15")  # separate from dev data
 os.environ.setdefault("LOCAL_STORAGE_PATH", tempfile.mkdtemp(prefix="imgproc-test-"))
 os.environ.setdefault("JWT_SECRET", "test-secret-" + "x" * 32)
 
@@ -18,6 +19,7 @@ from PIL import Image  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 
 from alembic import command  # noqa: E402
+from app.core.ratelimit import get_redis  # noqa: E402
 from app.db.base import Base  # noqa: E402
 from app.db.session import engine  # noqa: E402
 from app.main import app  # noqa: E402
@@ -33,6 +35,7 @@ def migrated_database():
 
 @pytest.fixture(autouse=True)
 async def clean_tables():
+    await get_redis().flushdb()  # reset rate-limit counters
     yield
     tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
     if tables:

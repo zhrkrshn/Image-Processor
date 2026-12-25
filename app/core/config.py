@@ -22,6 +22,26 @@ class Settings(BaseSettings):
     job_stale_after_seconds: int = 600
     job_time_limit_seconds: int = 300
 
+    # Requests per minute; 0 turns a limit off.
+    rate_limit_auth_per_minute: int = 10  # per client IP for register/login, per email for login
+    rate_limit_upload_per_minute: int = 30  # per user
+    rate_limit_transform_per_minute: int = 60  # per user
+
+    log_level: str = "INFO"
+    # Browser origins allowed to call the API, e.g. ["https://app.example.com"]. Empty: none.
+    cors_origins: list[str] = []
+    # Interactive docs at /docs and /redoc. Default: on, except in production.
+    docs_enabled: bool | None = None
+
+    @property
+    def max_request_bytes(self) -> int:
+        """Largest request body accepted: an upload plus room for multipart framing."""
+        return self.max_upload_bytes + 64 * 1024
+
+    @property
+    def show_docs(self) -> bool:
+        return self.docs_enabled if self.docs_enabled is not None else self.app_env != "production"
+
     @property
     def sync_database_url(self) -> str:
         """The worker uses synchronous SQLAlchemy with psycopg."""

@@ -29,12 +29,17 @@ uv run celery -A app.worker.celery_app worker --loglevel=info   # separate termi
 
 ## Tests
 
-Tests use a separate `imgproc_test` database and need Postgres and Redis running.
+Tests need Postgres and Redis running. They use a separate `imgproc_test` database
+(rebuilt from the migrations on every run) and Redis database 15.
 
 ```bash
 uv run pytest
-uv run ruff check .
+uv run ruff check . && uv run ruff format --check .
+uv run alembic check   # models and migrations agree
 ```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the same checks on every pull request and
+on pushes to `main`.
 
 ## Authentication
 
@@ -144,7 +149,102 @@ and if a worker dies mid-job, the job is picked up again once it has been "runni
 longer than `JOB_STALE_AFTER_SECONDS` (600). Each job is limited to
 `JOB_TIME_LIMIT_SECONDS` (300). If Redis is down, `POST .../transform` returns 503.
 
+## Errors
+
+Errors are JSON with a `detail` field, using FastAPI's standard shape:
+
+| Status | When |
+|---|---|
+| 401 | Missing, invalid or expired token; wrong login (with `WWW-Authenticate: Bearer`). |
+| 404 | Not found, or belongs to another user. |
+| 409 | Email already registered. |
+| 413 | Request body, file or resulting image too large. |
+| 415 | Upload isn't a supported image. |
+| 422 | Invalid input. Field errors are a list in `detail`; impossible transformations are a message. |
+| 429 | Rate limit hit; see `Retry-After` (seconds). |
+| 500 | Unexpected error: `{"detail": "Internal server error", "request_id": "..."}`. Details go to the logs only. |
+| 503 | Redis unavailable when submitting a transform. |
+
+Every response carries an `X-Request-ID` header, which also appears on every log line for
+that request. Send your own `X-Request-ID` (up to 64 letters, digits, `.`, `_`, `-`) to
+trace a request across services.
+
+## Rate limits
+
+Counted per minute in Redis. Set any limit to `0` to turn it off.
+
+| Setting | Default | Counted per |
+|---|---|---|
+| `RATE_LIMIT_AUTH_PER_MINUTE` | 10 | Client IP for register and login, and also per account (email) for login |
+| `RATE_LIMIT_UPLOAD_PER_MINUTE` | 30 | User |
+| `RATE_LIMIT_TRANSFORM_PER_MINUTE` | 60 | User |
+
+If Redis is unreachable, requests are allowed rather than refused, and a warning is logged.
+
 ## Health
 
 - `GET /health`: liveness.
-- `GET /health/ready`: checks the database and Redis; returns 503 if either is down.
+- `GET /health/ready`: checks the database and Redis; returns 503 if either is down. The
+  Docker Compose `api` service uses it as its healthcheck.
+
+## Configuration
+
+All settings are environment variables (or `.env`); see `.env.example`.
+
+| Variable | Default | |
+|---|---|---|
+| `APP_ENV` | `development` | `production` enforces a strong `JWT_SECRET` and hides the docs. |
+| `DATABASE_URL` | local Postgres | Async SQLAlchemy URL (`postgresql+asyncpg://...`). The worker derives its sync URL from it. |
+| `REDIS_URL` | `redis://localhost:6379/0` | Job queue and rate-limit counters. |
+| `JWT_SECRET` | `change-me` | Required, 32+ characters in production. |
+| `JWT_ALGORITHM` | `HS256` | `HS256`, `HS384` or `HS512`. |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | 60 | |
+| `STORAGE_BACKEND` | `local` | Only `local` for now. |
+| `LOCAL_STORAGE_PATH` | `./storage` | Shared by the API and the worker. |
+| `MAX_UPLOAD_BYTES` | 10485760 | 10 MiB. Request bodies over this plus 64 KiB are refused with 413. |
+| `MAX_IMAGE_PIXELS` | 40000000 | Per image, counting every animation frame. |
+| `JOB_STALE_AFTER_SECONDS` | 600 | When a "running" job whose worker died is picked up again. |
+| `JOB_TIME_LIMIT_SECONDS` | 300 | Hard limit per transform job. |
+| `RATE_LIMIT_*_PER_MINUTE` | see above | |
+| `LOG_LEVEL` | `INFO` | |
+| `CORS_ORIGINS` | `[]` | JSON list of browser origins allowed to call the API, e.g. `["https://app.example.com"]`. |
+| `DOCS_ENABLED` | on, off in production | `/docs`, `/redoc` and `/openapi.json`. |
+
+## Deploying to production
+
+Things to set up yourself:
+
+1. **Secrets:** generate `JWT_SECRET`
+   (`python -c "import secrets; print(secrets.token_urlsafe(64))"`) and set `APP_ENV=production`.
+   Change the Postgres password from the Compose default.
+2. **Reverse proxy with HTTPS** (nginx, Caddy, a cloud load balancer). Tokens are bearer
+   credentials, so serve the API over HTTPS only.
+   - Set its body limit to match, e.g. nginx `client_max_body_size 11m;`, so huge uploads are
+     refused before they reach the app.
+   - Rate limits use the client IP. The Compose command runs uvicorn with `--proxy-headers`;
+     set `FORWARDED_ALLOW_IPS` to your proxy's address so `X-Forwarded-For` is trusted from it
+     (and only from it).
+3. **Persistent storage:** the API and worker must share `LOCAL_STORAGE_PATH` (the Compose
+   `storage` volume does this on one host). Back it up along with Postgres. Running on several
+   hosts needs shared storage; an S3 backend can be added behind `app/storage/`, at which
+   point you'd need an S3 bucket and credentials.
+4. **Workers:** scale with `docker compose up --scale worker=N`. Each worker processes one job
+   at a time per process.
+5. **CORS:** set `CORS_ORIGINS` if a browser front-end on another origin calls the API.
+
+## Project layout
+
+```
+app/
+  main.py            app factory, middleware, error handler
+  middleware.py      request IDs, body-size limit
+  api/               routes: auth, images, transforms/jobs, health
+  core/              settings, JWT/passwords, rate limiting, logging
+  db/                models and async session
+  imaging.py         upload validation and metadata stripping
+  transforms.py      the nine operations: validation, planning, Pillow pipeline
+  storage/           storage interface and local-disk backend
+  worker/            Celery app and the transform task
+alembic/             database migrations
+tests/               pytest suite (real Postgres and Redis)
+```
