@@ -352,3 +352,23 @@ def test_animated_frames_count_toward_limit():
         "GIF",
         20_000,
     )  # JPEG output is a single frame
+
+
+def _icc(colour_space: bytes) -> bytes:
+    from PIL import ImageCms
+
+    srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    return srgb[:16] + colour_space + srgb[20:]  # bytes 16-20: the profile's colour space
+
+
+def test_cmyk_profile_is_dropped_when_output_is_rgb():
+    src = encode(Image.new("CMYK", (20, 20), (0, 255, 255, 0)), "JPEG", icc_profile=_icc(b"CMYK"))
+    out = decode(run(src, ops({"op": "flip"}), LIMIT))
+    assert out.mode == "RGB"
+    assert "icc_profile" not in out.info
+
+
+def test_rgb_profile_is_kept():
+    icc = _icc(b"RGB ")
+    out = decode(run(encode(quadrants(), "JPEG", icc_profile=icc), ops({"op": "flip"}), LIMIT))
+    assert out.info["icc_profile"] == icc

@@ -3,6 +3,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePath
 
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import create_engine, or_, update
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -22,16 +23,21 @@ def enqueue_transform(job_id: uuid.UUID) -> None:
     transform_image.delay(str(job_id))
 
 
-@celery_app.task(name="transform_image")
-def transform_image(job_id: str) -> None:
-    run_transform_job(uuid.UUID(job_id))
+@celery_app.task(name="transform_image", bind=True, max_retries=5)
+def transform_image(self, job_id: str) -> None:
+    retry_after = run_transform_job(uuid.UUID(job_id))
+    if retry_after is not None:
+        # Another delivery has the job, or its worker died moments ago. Check again once
+        # the job would count as stale, so a crashed job isn't left "running" forever.
+        raise self.retry(countdown=retry_after)
 
 
-def _claim(session: Session, job_id: uuid.UUID) -> TransformJob | None:
-    """Atomically mark the job running. Returns None if another worker has it or it's done.
+def _claim(session: Session, job_id: uuid.UUID) -> tuple[TransformJob | None, float | None]:
+    """Atomically mark the job running.
 
-    A job left "running" for longer than the stale limit (its worker died) can be claimed
-    again, so a redelivered task after a crash still completes.
+    Returns (job, None) if claimed; (None, None) if the job is finished or gone; and
+    (None, seconds) if it is "running" elsewhere and may be reclaimed after that long.
+    A job left "running" past the stale limit (its worker died) can be claimed again.
     """
     now = datetime.now(UTC)
     stale = now - timedelta(seconds=get_settings().job_stale_after_seconds)
@@ -48,7 +54,12 @@ def _claim(session: Session, job_id: uuid.UUID) -> TransformJob | None:
         .returning(TransformJob.id)
     ).scalar_one_or_none()
     session.commit()
-    return session.get(TransformJob, job_id) if claimed else None
+    job = session.get(TransformJob, job_id)
+    if claimed:
+        return job, None
+    if job is None or job.status != JobStatus.RUNNING or job.started_at is None:
+        return None, None
+    return None, max(1.0, (job.started_at - stale).total_seconds())
 
 
 def _finish(session: Session, job: TransformJob, status: str, **values) -> None:
@@ -59,19 +70,22 @@ def _finish(session: Session, job: TransformJob, status: str, **values) -> None:
     session.commit()
 
 
-def run_transform_job(job_id: uuid.UUID) -> None:
+def run_transform_job(job_id: uuid.UUID) -> float | None:
+    """Process one job. Returns None when done with it, or the number of seconds after
+    which to try again (the job is currently "running" under another delivery)."""
     settings = get_settings()
     storage = get_storage()
     with SyncSession() as session:
-        job = _claim(session, job_id)
+        job, retry_after = _claim(session, job_id)
         if job is None:
-            logger.info("Job %s is not claimable (already done or running); skipping", job_id)
-            return
+            if retry_after is not None:
+                logger.info("Job %s is running elsewhere; retry in %.0fs", job_id, retry_after)
+            return retry_after
 
         source = session.get(Image, job.source_image_id) if job.source_image_id else None
         if source is None:
             _finish(session, job, JobStatus.FAILED, error="The source image was deleted")
-            return
+            return None
 
         new_key = None
         try:
@@ -97,6 +111,12 @@ def run_transform_job(job_id: uuid.UUID) -> None:
             session.add(image)
             session.flush()
             _finish(session, job, JobStatus.SUCCEEDED, result_image_id=image.id, error=None)
+        except SoftTimeLimitExceeded:
+            logger.warning("Transform job %s hit the time limit", job_id)
+            session.rollback()
+            if new_key:
+                storage.delete(new_key)
+            _finish(session, job, JobStatus.FAILED, error="The transformation took too long")
         except StorageError:
             logger.exception("Transform job %s: source file missing", job_id)
             session.rollback()
@@ -110,3 +130,4 @@ def run_transform_job(job_id: uuid.UUID) -> None:
             if new_key:
                 storage.delete(new_key)
             _finish(session, job, JobStatus.FAILED, error="Internal error while processing")
+    return None

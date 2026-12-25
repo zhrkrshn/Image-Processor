@@ -12,7 +12,7 @@ from app.core.config import get_settings
 from app.core.security import create_access_token, hash_password, verify_password
 from app.db.models import User
 from app.db.session import SessionDep
-from app.schemas import Token, UserCreate, UserOut
+from app.schemas import MAX_PASSWORD_LENGTH, Token, UserCreate, UserOut
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -46,7 +46,10 @@ async def login(
     await ratelimit.hit("login-account", form.username.lower(), limit)
     user = await session.scalar(select(User).where(User.email == form.username.lower()))
     stored_hash = user.password_hash if user else None
-    if not await run_in_threadpool(verify_password, form.password, stored_hash):
+    # No account can have a password over the registration limit, so don't spend Argon2
+    # time on one (a megabyte-long password would be a cheap way to burn server CPU).
+    too_long = len(form.password) > MAX_PASSWORD_LENGTH
+    if too_long or not await run_in_threadpool(verify_password, form.password, stored_hash):
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
             "Incorrect email or password",

@@ -1,10 +1,21 @@
+# Settings come from .env where listed with ${...}; the rest are fixed for this setup.
 x-app-env: &app-env
-  APP_ENV: development
-  DATABASE_URL: postgresql+asyncpg://imgproc:imgproc@postgres:5432/imgproc
+  APP_ENV: ${APP_ENV:-development}
+  DATABASE_URL: postgresql+asyncpg://imgproc:${POSTGRES_PASSWORD:-imgproc}@postgres:5432/imgproc
   REDIS_URL: redis://redis:6379/0
   JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+  ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-60}
   STORAGE_BACKEND: local
   LOCAL_STORAGE_PATH: /data/storage
+  MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-10485760}
+  MAX_IMAGE_PIXELS: ${MAX_IMAGE_PIXELS:-40000000}
+  RATE_LIMIT_AUTH_PER_MINUTE: ${RATE_LIMIT_AUTH_PER_MINUTE:-10}
+  RATE_LIMIT_UPLOAD_PER_MINUTE: ${RATE_LIMIT_UPLOAD_PER_MINUTE:-30}
+  RATE_LIMIT_TRANSFORM_PER_MINUTE: ${RATE_LIMIT_TRANSFORM_PER_MINUTE:-60}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  CORS_ORIGINS: ${CORS_ORIGINS:-[]}
+  # Read by uvicorn: addresses whose X-Forwarded-For header is trusted (your proxy).
+  FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
 
 services:
   api:
@@ -39,7 +50,7 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: imgproc
-      POSTGRES_PASSWORD: imgproc
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-imgproc}
       POSTGRES_DB: imgproc
     ports: ["5432:5432"]
     volumes: [pgdata:/var/lib/postgresql/data]

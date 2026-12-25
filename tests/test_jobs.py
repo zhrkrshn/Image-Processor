@@ -5,6 +5,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from celery.exceptions import Retry, SoftTimeLimitExceeded
 from PIL import Image
 from starlette.concurrency import run_in_threadpool
 
@@ -241,14 +242,44 @@ def _set_running(job_id, started_at):
 async def test_running_job_is_left_alone_until_stale(client, alice, image, queued):
     job_id = (await transform(client, alice, image["id"], {"op": "flip"})).json()["id"]
 
-    await run_in_threadpool(_set_running, job_id, datetime.now(UTC))  # another worker has it
-    await run_in_threadpool(run_transform_job, uuid.UUID(job_id))
+    # Another delivery has it (or its worker died moments ago): don't touch it, but say
+    # when to look again, so the task is retried rather than dropped.
+    await run_in_threadpool(_set_running, job_id, datetime.now(UTC) - timedelta(seconds=100))
+    retry_after = await run_in_threadpool(run_transform_job, uuid.UUID(job_id))
+    assert 495 <= retry_after <= 500  # 600s stale limit - 100s already running
     assert (await client.get(f"/jobs/{job_id}", headers=alice)).json()["status"] == "running"
 
     # That worker died 20 minutes ago: the redelivered task takes over.
     await run_in_threadpool(_set_running, job_id, datetime.now(UTC) - timedelta(minutes=20))
-    await run_in_threadpool(run_transform_job, uuid.UUID(job_id))
+    assert await run_in_threadpool(run_transform_job, uuid.UUID(job_id)) is None
     assert (await client.get(f"/jobs/{job_id}", headers=alice)).json()["status"] == "succeeded"
+
+
+async def test_task_retries_instead_of_dropping_a_busy_job(client, alice, image, queued):
+    """A worker crash redelivers the task at once, while the job still looks "running".
+    The task must schedule a retry, or the job would stay "running" forever."""
+    job_id = (await transform(client, alice, image["id"], {"op": "flip"})).json()["id"]
+    await run_in_threadpool(_set_running, job_id, datetime.now(UTC))
+    with pytest.raises(Retry):
+        await run_in_threadpool(tasks.transform_image, job_id)
+
+
+async def test_finished_job_is_not_retried(client, alice, image, queued):
+    job_id = (await transform(client, alice, image["id"], {"op": "flip"})).json()["id"]
+    await work(queued)
+    await run_in_threadpool(tasks.transform_image, job_id)  # no Retry raised: nothing to do
+
+
+async def test_time_limit_fails_the_job_cleanly(client, alice, image, queued, monkeypatch):
+    job_id = (await transform(client, alice, image["id"], {"op": "flip"})).json()["id"]
+
+    def too_slow(*args):
+        raise SoftTimeLimitExceeded
+
+    monkeypatch.setattr(tasks, "run", too_slow)
+    await work(queued)
+    job = (await client.get(f"/jobs/{job_id}", headers=alice)).json()
+    assert (job["status"], job["error"]) == ("failed", "The transformation took too long")
 
 
 async def test_deleting_result_keeps_job_history(client, alice, image, queued):

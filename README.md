@@ -15,6 +15,13 @@ docker compose up --build
 The API is at http://localhost:8000 and interactive docs at http://localhost:8000/docs.
 Migrations run automatically when the `api` container starts.
 
+Compose reads these from `.env`: `JWT_SECRET` (required), `APP_ENV`, `POSTGRES_PASSWORD`,
+`ACCESS_TOKEN_EXPIRE_MINUTES`, `MAX_UPLOAD_BYTES`, `MAX_IMAGE_PIXELS`, the
+`RATE_LIMIT_*_PER_MINUTE` settings, `LOG_LEVEL`, `CORS_ORIGINS` and `FORWARDED_ALLOW_IPS`.
+Database, Redis and storage locations are fixed in `docker-compose.yml` to point at the
+Compose services. `POSTGRES_PASSWORD` only takes effect when the database volume is first
+created; to change it later, change it in Postgres too.
+
 ## Run locally without Docker
 
 Needs Python 3.12+, [uv](https://docs.astral.sh/uv/), PostgreSQL and Redis running locally.
@@ -144,10 +151,12 @@ crop outside the image, or a result over `MAX_IMAGE_PIXELS` or 16,384px per side
 
 **Defaults:** without `compress`, JPEG and WebP results are saved at quality 90.
 
-**Reliability:** job state lives in Postgres. A job is acknowledged only after it finishes,
-and if a worker dies mid-job, the job is picked up again once it has been "running" for
-longer than `JOB_STALE_AFTER_SECONDS` (600). Each job is limited to
-`JOB_TIME_LIMIT_SECONDS` (300). If Redis is down, `POST .../transform` returns 503.
+**Reliability:** job state lives in Postgres. A job is acknowledged only after it finishes.
+If a worker dies mid-job, Celery redelivers the task; it sees the job still "running" and
+retries once the job has been running longer than `JOB_STALE_AFTER_SECONDS` (600), then
+takes it over and completes it. A job that runs past `JOB_TIME_LIMIT_SECONDS` (300) fails
+with "The transformation took too long" (and is killed 30 seconds later if it doesn't
+stop). If Redis is down, `POST .../transform` returns 503.
 
 ## Errors
 
@@ -214,16 +223,17 @@ All settings are environment variables (or `.env`); see `.env.example`.
 
 Things to set up yourself:
 
-1. **Secrets:** generate `JWT_SECRET`
-   (`python -c "import secrets; print(secrets.token_urlsafe(64))"`) and set `APP_ENV=production`.
-   Change the Postgres password from the Compose default.
+1. **Secrets:** in `.env`, set `JWT_SECRET`
+   (`python -c "import secrets; print(secrets.token_urlsafe(64))"`), `APP_ENV=production`
+   and a strong `POSTGRES_PASSWORD` (letters and digits, set before the first start; see above).
 2. **Reverse proxy with HTTPS** (nginx, Caddy, a cloud load balancer). Tokens are bearer
    credentials, so serve the API over HTTPS only.
    - Set its body limit to match, e.g. nginx `client_max_body_size 11m;`, so huge uploads are
      refused before they reach the app.
    - Rate limits use the client IP. The Compose command runs uvicorn with `--proxy-headers`;
-     set `FORWARDED_ALLOW_IPS` to your proxy's address so `X-Forwarded-For` is trusted from it
-     (and only from it).
+     set `FORWARDED_ALLOW_IPS` in `.env` to your proxy's address so `X-Forwarded-For` is
+     trusted from it (and only from it). Without it, every request appears to come from
+     the proxy and all users share one rate-limit bucket.
 3. **Persistent storage:** the API and worker must share `LOCAL_STORAGE_PATH` (the Compose
    `storage` volume does this on one host). Back it up along with Postgres. Running on several
    hosts needs shared storage; an S3 backend can be added behind `app/storage/`, at which
