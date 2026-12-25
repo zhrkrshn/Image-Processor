@@ -80,6 +80,20 @@ async def test_login_failures_are_indistinguishable(client, register, username, 
     assert r.json() == {"detail": "Incorrect email or password"}
 
 
+async def test_overlong_login_password_is_rejected_without_hashing(client, register, monkeypatch):
+    await register()
+
+    def must_not_hash(*args):
+        raise AssertionError("verify_password should not run")
+
+    monkeypatch.setattr("app.api.auth.verify_password", must_not_hash)
+    r = await client.post(
+        "/auth/login", data={"username": "alice@example.com", "password": "x" * 100_000}
+    )
+    assert r.status_code == 401
+    assert r.json() == {"detail": "Incorrect email or password"}
+
+
 # --- protected endpoint -----------------------------------------------------
 
 

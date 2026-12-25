@@ -382,7 +382,11 @@ def run(source: bytes, ops: list[_Op], max_pixels: int) -> Result:
     with Image.open(io.BytesIO(source)) as img:
         n_frames = getattr(img, "n_frames", 1)
         p = plan(ops, img.width, img.height, n_frames, img.format, max_pixels)
+        # Frames are converted to RGB(A) below, so only an RGB colour profile still
+        # describes them; a CMYK or grayscale one would make colours render wrongly.
         icc = img.info.get("icc_profile")
+        if icc and icc[16:20] != b"RGB ":
+            icc = None
         loop = img.info.get("loop", 0)
         frames, durations = [], []
         for frame in ImageSequence.Iterator(img):
