@@ -18,6 +18,14 @@ class Settings(BaseSettings):
     local_storage_path: str = "./storage"
     max_upload_bytes: int = 10 * 1024 * 1024  # 10 MiB
     max_image_pixels: int = 40_000_000  # ~40 megapixels; guards against decompression bombs
+    # A job stuck in "running" this long (worker died mid-task) may be picked up again.
+    job_stale_after_seconds: int = 600
+    job_time_limit_seconds: int = 300
+
+    @property
+    def sync_database_url(self) -> str:
+        """The worker uses synchronous SQLAlchemy with psycopg."""
+        return self.database_url.replace("+asyncpg", "+psycopg")
 
     @model_validator(mode="after")
     def _require_real_secret_in_production(self) -> "Settings":
