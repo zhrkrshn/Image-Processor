@@ -31,7 +31,6 @@ async def test_upload_each_supported_format(client, auth_headers, make_image, fm
     assert body["format"] == fmt
     assert body["content_type"] == content_type
     assert (body["width"], body["height"]) == (64, 48)
-    assert body["size_bytes"] == len(data)
     assert body["parent_id"] is None
     assert body["content_url"].endswith(f"/images/{body['id']}/content")
 
@@ -43,12 +42,12 @@ async def test_upload_detects_type_from_content_not_name(client, auth_headers, m
     assert r.json()["format"] == "JPEG"
 
 
-async def test_upload_stores_bytes_unchanged(client, auth_headers, make_image):
+async def test_upload_stores_the_cleaned_file(client, auth_headers, make_image):
     headers = await auth_headers()
-    data = make_image("PNG")
-    r = await upload(client, headers, data)
+    r = await upload(client, headers, make_image("PNG"))
     content = await client.get(f"/images/{r.json()['id']}/content", headers=headers)
-    assert content.content == data
+    assert r.json()["size_bytes"] == len(content.content)
+    assert Image.open(io.BytesIO(content.content)).getpixel((0, 0)) == (200, 30, 30, 255)
 
 
 async def test_upload_requires_auth(client, make_image):
@@ -214,3 +213,61 @@ async def test_list_empty_and_validation(client, auth_headers):
     for q in ("page=0", "limit=0", "limit=101"):
         assert (await client.get(f"/images?{q}", headers=headers)).status_code == 422
     assert (await client.get("/images")).status_code == 401
+
+
+# --- delete -----------------------------------------------------------------
+
+
+async def test_delete_removes_row_and_file(client, auth_headers, make_image):
+    headers = await auth_headers()
+    image_id = (await upload(client, headers, make_image())).json()["id"]
+    files = list(get_storage().root.rglob(f"{image_id}.*"))
+    assert len(files) == 1
+
+    r = await client.delete(f"/images/{image_id}", headers=headers)
+    assert r.status_code == 204
+    assert r.content == b""
+    assert not files[0].exists()
+    assert (await client.get(f"/images/{image_id}", headers=headers)).status_code == 404
+    assert (await client.get("/images", headers=headers)).json()["total"] == 0
+    assert (await client.delete(f"/images/{image_id}", headers=headers)).status_code == 404
+
+
+async def test_cannot_delete_another_users_image(client, auth_headers, make_image):
+    alice = await auth_headers("alice@example.com")
+    bob = await auth_headers("bob@example.com")
+    image_id = (await upload(client, alice, make_image())).json()["id"]
+    assert (await client.delete(f"/images/{image_id}", headers=bob)).status_code == 404
+    assert (await client.delete(f"/images/{image_id}")).status_code == 401
+    assert (await client.get(f"/images/{image_id}", headers=alice)).status_code == 200
+
+
+async def test_delete_keeps_derived_images(client, auth_headers, make_image):
+    from app.db.models import Image as ImageRow
+    from app.db.session import SessionLocal
+
+    headers = await auth_headers()
+    parent_id = (await upload(client, headers, make_image())).json()["id"]
+    child_id = (await upload(client, headers, make_image())).json()["id"]
+    async with SessionLocal() as s:  # simulate a transform output (Milestone 4)
+        (await s.get(ImageRow, uuid.UUID(child_id))).parent_id = uuid.UUID(parent_id)
+        await s.commit()
+
+    assert (await client.delete(f"/images/{parent_id}", headers=headers)).status_code == 204
+    child = (await client.get(f"/images/{child_id}", headers=headers)).json()
+    assert child["parent_id"] is None
+
+
+async def test_delete_succeeds_even_if_file_removal_fails(
+    client, auth_headers, make_image, monkeypatch, caplog
+):
+    headers = await auth_headers()
+    image_id = (await upload(client, headers, make_image())).json()["id"]
+
+    def broken_delete(key):
+        raise OSError("disk unavailable")
+
+    monkeypatch.setattr(get_storage(), "delete", broken_delete)
+    r = await client.delete(f"/images/{image_id}", headers=headers)
+    assert r.status_code == 204
+    assert "could not be removed" in caplog.text

@@ -67,17 +67,26 @@ user's image ID returns 404, the same as an ID that doesn't exist.
 | GET | `/images?page=1&limit=20` | The caller's images, newest first. `limit` is 1–100. |
 | GET | `/images/{id}` | The image's details. |
 | GET | `/images/{id}/content` | The image file itself. |
+| DELETE | `/images/{id}` | 204. Removes the image and its file. Images transformed from it are kept. |
 
 ```bash
 curl -X POST localhost:8000/images -H "Authorization: Bearer $TOKEN" -F file=@photo.jpg
 ```
 
 **Upload rules**
-- Formats: JPEG, PNG, WebP and GIF. The format is detected from the file's contents,
-  not its name or the declared content type. Anything else returns 415.
-- Size: up to `MAX_UPLOAD_BYTES` (10 MiB) and `MAX_IMAGE_PIXELS` (40 megapixels);
-  larger files return 413.
-- The original file is stored byte-for-byte, including any EXIF metadata.
+- Formats: JPEG, PNG, WebP and GIF (multi-picture JPEGs from phone cameras are stored as
+  plain JPEG). The format is detected from the file's contents, not its name or the
+  declared content type. Anything else returns 415.
+- Size: up to `MAX_UPLOAD_BYTES` (10 MiB) and `MAX_IMAGE_PIXELS` (40 megapixels, counting
+  every frame of an animation); larger files return 413.
+
+**Metadata is stripped.** Every upload is re-encoded, and EXIF (including GPS location and
+camera details), XMP, comments and PNG text chunks are dropped. Before EXIF is dropped,
+its orientation is applied to the pixels so photos stay the right way up; the stored
+width and height are the upright ones. What's kept: the ICC colour profile, transparency,
+and animation frames and timing. JPEGs are re-encoded at quality 95, lossy WebP at 90;
+PNG, GIF and lossless WebP stay lossless. Because the stored file is a fresh encode,
+`size_bytes` can differ from the uploaded file's size.
 
 **Storage:** files are written under `LOCAL_STORAGE_PATH` as `<user id>/<image id>.<ext>`.
 The storage layer is an interface (`app/storage/`), so an S3 backend can be added later

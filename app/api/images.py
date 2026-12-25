@@ -1,3 +1,4 @@
+import logging
 import uuid
 from pathlib import PurePath
 from typing import Annotated
@@ -12,9 +13,11 @@ from app.api.deps import CurrentUser
 from app.core.config import get_settings
 from app.db.models import Image
 from app.db.session import SessionDep
-from app.imaging import ImageTooLargeError, InvalidImageError, inspect_image
+from app.imaging import ImageTooLargeError, InvalidImageError, clean_image
 from app.schemas import ImageOut, ImagePage
 from app.storage import Storage, StorageError, get_storage
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/images", tags=["images"])
 
@@ -67,8 +70,9 @@ async def upload_image(
     if not data:
         raise HTTPException(http.HTTP_422_UNPROCESSABLE_CONTENT, "File is empty")
 
+    # Re-encode without metadata (EXIF incl. GPS, XMP, comments); see app/imaging.py.
     try:
-        info = await run_in_threadpool(inspect_image, data, settings.max_image_pixels)
+        info = await run_in_threadpool(clean_image, data, settings.max_image_pixels)
     except ImageTooLargeError as exc:
         raise HTTPException(http.HTTP_413_CONTENT_TOO_LARGE, str(exc)) from None
     except InvalidImageError as exc:
@@ -84,11 +88,11 @@ async def upload_image(
         content_type=info.content_type,
         width=info.width,
         height=info.height,
-        size_bytes=len(data),
+        size_bytes=len(info.data),
     )
 
     # Write the file first; if the database insert then fails, remove the file again.
-    await run_in_threadpool(storage.save, image.storage_key, data, info.content_type)
+    await run_in_threadpool(storage.save, image.storage_key, info.data, info.content_type)
     try:
         session.add(image)
         await session.commit()
@@ -125,6 +129,21 @@ async def list_images(
 @router.get("/{image_id}", response_model=ImageOut)
 async def get_image(request: Request, image: OwnedImage) -> ImageOut:
     return to_out(image, request)
+
+
+@router.delete("/{image_id}", status_code=http.HTTP_204_NO_CONTENT)
+async def delete_image(image: OwnedImage, session: SessionDep, storage: StorageDep) -> None:
+    """Delete an image and its file. Images derived from it are kept (their parent_id is
+    cleared)."""
+    key = image.storage_key
+    await session.delete(image)
+    await session.commit()
+    # Remove the file only after the row is gone, so a failure here can at worst leave
+    # an orphaned file, never a database row pointing at a missing file.
+    try:
+        await run_in_threadpool(storage.delete, key)
+    except Exception:
+        logger.exception("Image %s deleted but its file %r could not be removed", image.id, key)
 
 
 @router.get(
