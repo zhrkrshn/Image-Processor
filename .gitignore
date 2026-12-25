@@ -4,5 +4,6 @@ __pycache__/
 .env
 .pytest_cache/
 .ruff_cache/
-storage/
+# Local image files (LOCAL_STORAGE_PATH). Anchored so app/storage/ (code) isn't ignored.
+/storage/
 *.egg-info/
