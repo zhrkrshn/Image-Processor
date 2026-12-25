@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60
     storage_backend: Literal["local"] = "local"
     local_storage_path: str = "./storage"
+    max_upload_bytes: int = 10 * 1024 * 1024  # 10 MiB
+    max_image_pixels: int = 40_000_000  # ~40 megapixels; guards against decompression bombs
 
     @model_validator(mode="after")
     def _require_real_secret_in_production(self) -> "Settings":

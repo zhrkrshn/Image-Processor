@@ -26,3 +26,25 @@ class Token(BaseModel):
     access_token: str
     token_type: str = "bearer"
     expires_in: int
+
+
+class ImageOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    filename: str
+    format: str
+    content_type: str
+    width: int
+    height: int
+    size_bytes: int
+    parent_id: uuid.UUID | None
+    created_at: datetime
+    content_url: str
+
+
+class ImagePage(BaseModel):
+    items: list[ImageOut]
+    page: int
+    limit: int
+    total: int
