@@ -92,6 +92,58 @@ PNG, GIF and lossless WebP stay lossless. Because the stored file is a fresh enc
 The storage layer is an interface (`app/storage/`), so an S3 backend can be added later
 without changing the API code.
 
+## Transformations
+
+A transformation runs in the background and produces a **new image**; the original is
+never changed. The new image's `parent_id` points at the source.
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/images/{id}/transform` | Body `{"operations": [...]}`. Returns 202 with the job, and a `Location` header. |
+| GET | `/jobs/{id}` | Job status: `queued`, `running`, `succeeded` (see `result_image_id`) or `failed` (see `error`). |
+| GET | `/jobs?page=1&limit=20` | The caller's jobs, newest first. |
+
+```bash
+curl -X POST localhost:8000/images/$ID/transform -H "Authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' -d '{"operations": [
+    {"op": "resize", "width": 800},
+    {"op": "rotate", "degrees": 90},
+    {"op": "filter", "name": "grayscale"},
+    {"op": "watermark", "text": "© Me"},
+    {"op": "format", "to": "webp"},
+    {"op": "compress", "quality": 80}
+  ]}'
+curl localhost:8000/jobs/$JOB_ID -H "Authorization: Bearer $TOKEN"
+```
+
+Operations run in the order given (up to 20 per request):
+
+| `op` | Fields | |
+|---|---|---|
+| `resize` | `width`, `height` (either or both), `fit`: `contain` (default), `cover`, `fill` | One dimension keeps the aspect ratio. With both: `contain` fits inside the box, `cover` fills it and crops the overflow, `fill` stretches. |
+| `crop` | `x`, `y`, `width`, `height` | Pixels, measured on the image as it is at that point in the list. |
+| `rotate` | `degrees` (−360 to 360, clockwise), `expand` (default true), `background` | Uncovered corners are transparent, or white for JPEG output, unless `background` (any CSS colour) is given. |
+| `watermark` | `text`, `position` (`top-left`, `top-right`, `bottom-left`, `bottom-right` (default), `center`), `opacity` (0–1, default 0.5), `color` (default white), `size` (px, default 5% of width) | |
+| `flip` | — | Upside down (top ↔ bottom). |
+| `mirror` | — | Left ↔ right. |
+| `compress` | `quality` (1–100) | JPEG and WebP quality. For PNG and GIF, which are lossless, it selects the strongest lossless compression. At most one per request. |
+| `format` | `to`: `jpeg`, `png`, `webp`, `gif` | At most one per request. Transparency is flattened onto white for JPEG. |
+| `filter` | `name`: `grayscale`, `sepia`, `blur`, `sharpen`, `invert`; `radius` (blur only, default 2) | |
+
+**Checked before queuing:** the request is validated against the source image's size, so a
+crop outside the image, or a result over `MAX_IMAGE_PIXELS` or 16,384px per side, returns
+422 straight away instead of a failed job.
+
+**Animated GIF, WebP and PNG:** every frame is transformed and the timing is kept. With
+`format: jpeg` only the first frame is used.
+
+**Defaults:** without `compress`, JPEG and WebP results are saved at quality 90.
+
+**Reliability:** job state lives in Postgres. A job is acknowledged only after it finishes,
+and if a worker dies mid-job, the job is picked up again once it has been "running" for
+longer than `JOB_STALE_AFTER_SECONDS` (600). Each job is limited to
+`JOB_TIME_LIMIT_SECONDS` (300). If Redis is down, `POST .../transform` returns 503.
+
 ## Health
 
 - `GET /health`: liveness.

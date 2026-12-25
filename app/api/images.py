@@ -89,6 +89,7 @@ async def upload_image(
         width=info.width,
         height=info.height,
         size_bytes=len(info.data),
+        frame_count=info.frame_count,
     )
 
     # Write the file first; if the database insert then fails, remove the file again.

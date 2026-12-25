@@ -44,6 +44,7 @@ class CleanImage:
     extension: str
     width: int
     height: int
+    frame_count: int
 
 
 def _strip_info(frame: Image.Image) -> Image.Image:
@@ -118,10 +119,11 @@ def clean_image(data: bytes, max_pixels: int) -> CleanImage:
                 cleaned = _encode(img, fmt, data)
             with Image.open(io.BytesIO(cleaned)) as out:
                 width, height = out.size  # may have swapped if orientation was applied
+                frame_count = getattr(out, "n_frames", 1)
     except (InvalidImageError, ImageTooLargeError):
         raise
     except (UnidentifiedImageError, OSError, SyntaxError, ValueError, EOFError) as exc:
         raise InvalidImageError("File is not a valid image") from exc
 
     content_type, extension = SUPPORTED_FORMATS[fmt]
-    return CleanImage(cleaned, fmt, content_type, extension, width, height)
+    return CleanImage(cleaned, fmt, content_type, extension, width, height, frame_count)
