@@ -1,15 +1,20 @@
 import os
+import tempfile
 
 # Point the app at the test database before any app module reads settings.
 os.environ.setdefault(
     "DATABASE_URL", "postgresql+asyncpg://imgproc:imgproc@localhost:5432/imgproc_test"
 )
 os.environ.setdefault("APP_ENV", "test")
+os.environ.setdefault("LOCAL_STORAGE_PATH", tempfile.mkdtemp(prefix="imgproc-test-"))
 os.environ.setdefault("JWT_SECRET", "test-secret-" + "x" * 32)
+
+import io  # noqa: E402
 
 import pytest  # noqa: E402
 from alembic.config import Config  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
+from PIL import Image  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 
 from alembic import command  # noqa: E402
@@ -59,3 +64,26 @@ async def login(client):
         return r.json()["access_token"]
 
     return _login
+
+
+@pytest.fixture
+async def auth_headers(register, login):
+    """Register a user and return headers for them. Call again with another email for user 2."""
+
+    async def _headers(email="alice@example.com"):
+        await register(email=email)
+        return {"Authorization": f"Bearer {await login(email=email)}"}
+
+    return _headers
+
+
+def make_image_bytes(fmt="PNG", size=(64, 48), color=(200, 30, 30)) -> bytes:
+    mode = "RGBA" if fmt in ("PNG", "WEBP") else "RGB"
+    buf = io.BytesIO()
+    Image.new(mode, size, color).save(buf, format=fmt)
+    return buf.getvalue()
+
+
+@pytest.fixture
+def make_image():
+    return make_image_bytes

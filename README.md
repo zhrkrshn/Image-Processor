@@ -56,6 +56,33 @@ curl -X POST localhost:8000/auth/register -H 'content-type: application/json' \
 curl -X POST localhost:8000/auth/login -d 'username=me@example.com&password=a-long-password'
 ```
 
+## Images
+
+All image endpoints need the bearer token. Users only ever see their own images; another
+user's image ID returns 404, the same as an ID that doesn't exist.
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/images` | Multipart field `file`. Returns 201 with the image's details. |
+| GET | `/images?page=1&limit=20` | The caller's images, newest first. `limit` is 1–100. |
+| GET | `/images/{id}` | The image's details. |
+| GET | `/images/{id}/content` | The image file itself. |
+
+```bash
+curl -X POST localhost:8000/images -H "Authorization: Bearer $TOKEN" -F file=@photo.jpg
+```
+
+**Upload rules**
+- Formats: JPEG, PNG, WebP and GIF. The format is detected from the file's contents,
+  not its name or the declared content type. Anything else returns 415.
+- Size: up to `MAX_UPLOAD_BYTES` (10 MiB) and `MAX_IMAGE_PIXELS` (40 megapixels);
+  larger files return 413.
+- The original file is stored byte-for-byte, including any EXIF metadata.
+
+**Storage:** files are written under `LOCAL_STORAGE_PATH` as `<user id>/<image id>.<ext>`.
+The storage layer is an interface (`app/storage/`), so an S3 backend can be added later
+without changing the API code.
+
 ## Health
 
 - `GET /health`: liveness.
