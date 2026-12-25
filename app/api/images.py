@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import CurrentUser
+from app.core import ratelimit
 from app.core.config import get_settings
 from app.db.models import Image
 from app.db.session import SessionDep
@@ -61,6 +62,7 @@ async def upload_image(
     file: Annotated[UploadFile, File(description="JPEG, PNG, WebP or GIF")],
 ) -> ImageOut:
     settings = get_settings()
+    await ratelimit.hit("upload", str(user.id), settings.rate_limit_upload_per_minute)
     data = await file.read(settings.max_upload_bytes + 1)
     if len(data) > settings.max_upload_bytes:
         raise HTTPException(

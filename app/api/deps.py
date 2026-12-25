@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 
 from app.core.security import InvalidTokenError, decode_access_token
@@ -30,3 +30,9 @@ async def get_current_user(
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+def client_ip(request: Request) -> str:
+    """The caller's IP. Behind a reverse proxy, run uvicorn with --proxy-headers and
+    --forwarded-allow-ips so this is the real client, not the proxy."""
+    return request.client.host if request.client else "unknown"

@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 
 from app.api.deps import CurrentUser
 from app.api.images import OwnedImage
+from app.core import ratelimit
 from app.core.config import get_settings
 from app.db.models import JobStatus, TransformJob
 from app.db.session import SessionDep
@@ -33,6 +34,8 @@ async def create_transform(
     Poll `GET /jobs/{id}` (also in the `Location` header) until `status` is `succeeded`
     or `failed`.
     """
+    settings = get_settings()
+    await ratelimit.hit("transform", str(user.id), settings.rate_limit_transform_per_minute)
     try:
         plan(
             body.operations,
@@ -40,7 +43,7 @@ async def create_transform(
             image.height,
             image.frame_count,
             image.format,
-            get_settings().max_image_pixels,
+            settings.max_image_pixels,
         )
     except TransformError as exc:
         raise HTTPException(http.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
